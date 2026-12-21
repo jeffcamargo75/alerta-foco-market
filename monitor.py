@@ -123,25 +123,39 @@ def enviar_telegram(texto):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         print("[Telegram não configurado — mensagem só no log]\n" + texto + "\n")
         return
-    for _ in range(3):
-        r = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-            data={
-                "chat_id": TELEGRAM_CHAT_ID,
-                "text": texto,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            },
-            timeout=20,
-        )
+    ultimo_erro = None
+    for tentativa in range(5):
+        if tentativa:
+            time.sleep(5 * tentativa)  # 5, 10, 15, 20 s entre as tentativas
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                data={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "text": texto,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": "true",
+                },
+                timeout=20,
+            )
+        except (requests.ConnectionError, requests.Timeout) as erro:
+            # Conexão caiu no meio (ex.: "Connection reset by peer"): tenta de novo.
+            ultimo_erro = f"falha de conexão: {erro}"
+            print(f"Telegram: {ultimo_erro} — tentando de novo.")
+            continue
         if r.status_code == 429:  # muitas mensagens seguidas: o Telegram diz quanto esperar
             time.sleep(r.json().get("parameters", {}).get("retry_after", 5))
+            ultimo_erro = "limite de envio (HTTP 429)"
+            continue
+        if r.status_code >= 500:  # instabilidade do Telegram: costuma passar sozinha
+            ultimo_erro = f"HTTP {r.status_code}"
+            print(f"Telegram: {ultimo_erro} — tentando de novo.")
             continue
         if not r.ok:
             raise RuntimeError(f"Telegram respondeu HTTP {r.status_code}: {r.text[:300]}")
         time.sleep(1)
         return
-    raise RuntimeError("Telegram recusou a mensagem 3 vezes seguidas (limite de envio).")
+    raise RuntimeError(f"Telegram não aceitou a mensagem após 5 tentativas ({ultimo_erro}).")
 
 
 def formatar_evento(e):
