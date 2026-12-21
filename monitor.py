@@ -194,7 +194,7 @@ def formatar_evento(e):
 def avisar_novos(novos):
     # Uma mensagem por evento, sempre: assim dá para encaminhar cada evento separado.
     for e in novos:
-        enviar_telegram(f"<b>Novo evento POOL na Foco Market</b>\n\n{formatar_evento(e)}")
+        enviar_telegram(formatar_evento(e))
         yield e
 
 
