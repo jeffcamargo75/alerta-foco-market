@@ -76,8 +76,13 @@ Cada verificação leva menos de 1 minuto, mas o GitHub cobra 1 minuto cheio.
 - **Privado:** só você vê tudo, mas o grátis é 2.000 minutos/mês. A cada 15 minutos daria ~2.900,
   então mude o `cron` em `.github/workflows/alerta.yml` para `"7,37 * * * *"` (a cada 30 minutos).
 
-O GitHub pode atrasar a execução alguns minutos em horários de pico.
-Se algo der errado (site mudou, bloqueio, sessão), a execução fica vermelha e o GitHub manda e-mail.
+O GitHub atrasa ou pula muitas execuções agendadas: em dezembro de 2026, o intervalo típico era de
+6 horas. Para verificar mesmo a cada 15 minutos, um agendador externo (cron-job.org) aciona o
+"Run workflow" pela API do GitHub. O agendamento do GitHub continua ligado como reserva.
+
+Se algo der errado (site mudou, bloqueio, sessão), a execução fica vermelha, o GitHub manda e-mail e o
+robô avisa no Telegram uma vez, com o motivo. Quando volta ao normal, chega "O alerta da Foco Market
+voltou a funcionar".
 
 Se a Foco Market estiver em manutenção ou fora do ar, o robô tenta 3 vezes e deixa para a próxima
 execução, sem ficar vermelho. Só fica vermelho (e avisa no Telegram) se o site passar de 6 horas
