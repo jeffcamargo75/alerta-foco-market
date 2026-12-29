@@ -43,6 +43,11 @@ class SiteForaDoAr(Exception):
     """Site em manutenção ou instável (HTTP 5xx, 429, sem conexão). Costuma passar sozinho."""
 
 
+class RespostaInesperada(Exception):
+    """O site respondeu, mas não com a lista de eventos (bloqueio ou mudança no site).
+    O texto vai para o Telegram: escreva em linguagem simples e sem dados da sessão."""
+
+
 # Site fora do ar por menos que isso: a execução fica verde e tenta de novo na próxima.
 # Passou disso: fica vermelha (o GitHub manda e-mail) e avisa no Telegram uma vez.
 LIMITE_FORA_DO_AR = timedelta(hours=6)
@@ -102,11 +107,21 @@ def buscar_eventos_pool():
             if r.is_redirect or (r.status_code in (401, 403) and "login" in r.text.lower()):
                 raise SessaoExpirada()
             if r.status_code != 200:
-                raise RuntimeError(f"Foco Market respondeu HTTP {r.status_code}: {r.text[:300]}")
-            dados = r.json()
-            for e in dados["items"]:
-                eventos[e["id"]] = e
-            total_paginas = dados["_meta"]["pageCount"]
+                print(f"Foco Market respondeu HTTP {r.status_code}: {r.text[:300]}")
+                raise RespostaInesperada(
+                    f"A Foco Market recusou a consulta (HTTP {r.status_code}). "
+                    "Pode ser um bloqueio ao robô."
+                )
+            try:
+                dados = r.json()
+                for e in dados["items"]:
+                    eventos[e["id"]] = e
+                total_paginas = dados["_meta"]["pageCount"]
+            except (ValueError, KeyError, TypeError) as erro:
+                raise RespostaInesperada(
+                    "A Foco Market respondeu num formato diferente do esperado. "
+                    "O site pode ter mudado."
+                ) from erro
             pagina += 1
             time.sleep(0.5)  # sem pressa: não sobrecarregar o site
 
@@ -210,6 +225,35 @@ def salvar_estado(estado):
     ARQUIVO_ESTADO.write_text(json.dumps(estado, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
+# ---------- Aviso de falha ----------
+
+def avisar_falha(estado, erro):
+    """Avisa no Telegram que o alerta parou. Só uma vez, até voltar a funcionar."""
+    if estado.get("avisou_falha"):
+        return
+    # Só o texto de RespostaInesperada vai na mensagem: o de outros erros pode ter
+    # endereços com o token do Telegram. O erro completo fica no log do GitHub.
+    if isinstance(erro, RespostaInesperada):
+        motivo = str(erro)
+    else:
+        motivo = f"Erro inesperado no robô ({type(erro).__name__})."
+    texto = (
+        "<b>O alerta da Foco Market falhou.</b>\n"
+        f"{escape(motivo)}\n"
+        "Ele continua tentando e avisa aqui quando voltar."
+    )
+    repositorio, execucao = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_RUN_ID")
+    if repositorio and execucao:
+        texto += f"\nDetalhes: https://github.com/{repositorio}/actions/runs/{execucao}"
+    try:
+        enviar_telegram(texto)
+    except Exception as erro_envio:  # não esconder o erro original
+        print(f"Não deu para avisar a falha no Telegram ({type(erro_envio).__name__}).")
+        return
+    estado["avisou_falha"] = True
+    salvar_estado(estado)
+
+
 # ---------- Principal ----------
 
 def main():
@@ -217,6 +261,19 @@ def main():
         sys.exit("Falta o secret FOCO_COOKIE (veja o LEIA-ME.md).")
 
     estado = carregar_estado()
+    try:
+        concluiu = verificar(estado)
+    except Exception as erro:
+        avisar_falha(estado, erro)
+        raise  # a execução continua ficando vermelha no GitHub
+
+    if concluiu and estado.pop("avisou_falha", False):
+        salvar_estado(estado)
+        enviar_telegram("O alerta da Foco Market voltou a funcionar.")
+
+
+def verificar(estado):
+    """Faz uma verificação completa. Devolve False se o site estava fora do ar."""
     try:
         eventos = buscar_eventos_pool()
     except SessaoExpirada:
@@ -239,7 +296,7 @@ def main():
         if tempo < LIMITE_FORA_DO_AR:
             print(f"Foco Market fora do ar ({erro}) há {horas:.1f} h. "
                   "Normal em manutenção: tenta de novo na próxima execução.")
-            return
+            return False
         if not estado.get("avisou_fora_do_ar"):
             enviar_telegram(
                 f"<b>A Foco Market está fora do ar há {horas:.0f} horas.</b>\n"
@@ -257,7 +314,9 @@ def main():
             enviar_telegram("A Foco Market voltou. O alerta está funcionando de novo.")
 
     if not eventos:
-        sys.exit(f"Nenhum evento POOL em {'/'.join(ESTADOS)} veio da API — o site pode ter mudado.")
+        raise RespostaInesperada(
+            f"Nenhum evento POOL de {'/'.join(ESTADOS)} veio na consulta. O site pode ter mudado."
+        )
 
     if estado["avisou_sessao_expirada"]:
         estado["avisou_sessao_expirada"] = False
@@ -273,7 +332,7 @@ def main():
             "A partir de agora aviso aqui cada evento POOL novo desses estados."
         )
         print(f"Primeira execução: {len(eventos)} eventos POOL registrados.")
-        return
+        return True
 
     vistos = set(estado["vistos"])
     novos = sorted(
@@ -287,6 +346,7 @@ def main():
         salvar_estado(estado)
 
     print(f"{len(eventos)} eventos POOL na Foco Market, {len(novos)} novos.")
+    return True
 
 
 if __name__ == "__main__":
